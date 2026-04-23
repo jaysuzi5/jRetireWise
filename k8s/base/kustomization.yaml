@@ -11,6 +11,8 @@ resources:
 - service.yaml
 - statefulset-postgres.yaml
 - deployment-web.yaml
+- backup-pvc.yaml
+- cronjob-backup.yaml
 
 namePrefix: jretirewise-
 

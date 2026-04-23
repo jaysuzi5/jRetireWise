@@ -117,6 +117,80 @@ Both calculation methods provide these key metrics:
 - **Infrastructure**: Docker and Kubernetes
 - **CI/CD**: GitHub Actions with ArgoCD
 
+## Database Backup Strategy
+
+jRetireWise uses an automated backup strategy with local NAS storage and cloud redundancy.
+
+### Backup Schedule
+
+| Backup Type | Schedule | Retention | Storage |
+|-------------|----------|-----------|---------|
+| **Local** | Every 6 hours | 7 days | NAS (nfs-client) |
+| **Cloud** | Daily at 2 AM UTC | 30 days | S3-compatible |
+
+### Local Backups
+
+Local backups use `pg_dump` with custom format and compression, stored on NAS via the `nfs-client` storage class.
+
+- **PVC**: `postgres-backup-pvc` (20Gi)
+- **CronJob**: `postgres-backup-local`
+- **Schedule**: `0 */6 * * *` (every 6 hours)
+- **Format**: PostgreSQL custom format with level 9 compression
+- **Naming**: `jretirewise_YYYYMMDD_HHMMSS.sql.gz`
+
+### Cloud Backups
+
+Daily uploads of the latest local backup to S3-compatible storage (AWS S3, Backblaze B2, MinIO).
+
+- **CronJob**: `postgres-backup-cloud`
+- **Schedule**: `0 2 * * *` (daily at 2 AM UTC)
+- **Storage Class**: `STANDARD_IA` for cost optimization
+- **Path**: `s3://<bucket>/jretirewise/backups/YYYY/MM/<filename>`
+
+### Manual Backup Commands
+
+```bash
+# Trigger immediate local backup
+kubectl create job --from=cronjob/postgres-backup-local manual-backup-$(date +%s) -n jretirewise
+
+# Trigger immediate cloud backup
+kubectl create job --from=cronjob/postgres-backup-cloud manual-cloud-$(date +%s) -n jretirewise
+
+# View backup job logs
+kubectl logs job/<job-name> -n jretirewise
+
+# List CronJobs
+kubectl get cronjobs -n jretirewise
+```
+
+### Restore Process
+
+```bash
+# Option 1: Port-forward and restore locally
+kubectl port-forward svc/postgres-service 5432:5432 -n jretirewise
+pg_restore -h localhost -U jretirewise -d jretirewise -v /path/to/backup.sql.gz
+
+# Option 2: Restore from within the cluster
+kubectl run restore-pod --rm -it --image=postgres:14-alpine \
+  --overrides='{"spec":{"containers":[{"name":"restore","image":"postgres:14-alpine","stdin":true,"tty":true,"volumeMounts":[{"name":"backup","mountPath":"/backups"}]}],"volumes":[{"name":"backup","persistentVolumeClaim":{"claimName":"postgres-backup-pvc"}}]}}' \
+  -n jretirewise -- /bin/sh
+
+# Inside the pod:
+PGPASSWORD=<password> pg_restore -h postgres-service -U jretirewise -d jretirewise -v /backups/<backup-file>
+```
+
+### Configuration
+
+Cloud backup requires these secrets in `jretirewise-secret`:
+
+- `AWS_ACCESS_KEY_ID`
+- `AWS_SECRET_ACCESS_KEY`
+- `AWS_STORAGE_BUCKET_NAME`
+
+See [CLAUDE.md](CLAUDE.md) for instructions on updating sealed secrets.
+
+---
+
 ## Documentation
 
 - **Development Guide**: See [CLAUDE.md](CLAUDE.md) for setup, testing, and deployment instructions
